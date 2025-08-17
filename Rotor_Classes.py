@@ -1,18 +1,24 @@
 import os
 from math import pi, sin, cos, exp, acos, sqrt, atan, ceil, floor
-from numpy import log, log10
+from numpy import log, log10, linspace
 from datetime import datetime
+import matplotlib.pyplot as mplot
+
 # Definition of default input arguments
-ipt_fld = "blade_elems.txt"
-V_ift_DEF,omega_DEF,R_DEF,N_DEF,teta0_DEF,wt_DEF,wa_DEF = 1,1,1,1,0,0,0 # all unit are SI
+ipt_fld,name_def,drag_def = "blade_elems.txt","Test_Case","drag_data.txt"
+J_DEF,omega_DEF,R_DEF,N_DEF,teta0_DEF,wt_DEF,wa_DEF = 0,1,1,1,0,0,0 # all unit are SI
 itst = ['rbar', 'dCTa', 'dCPa', 'Mach', 'Reyn', 'Clft', 'drag', 'phio', 'phie', 'teta', 'soli'] #["Sect","rbar"," M  "," Re "," Cl "," Cd ", "phi ","phie","teta","sol","dCT","dCP"]
+head_sint = ['Jadv',' CT ',' CP ']
 # [self.rbar, dCT, dCP, M, Re, Cl, Cd, self.phi*180/pi, phi_e*180/pi, (teta0 + self.teta_r)*180/pi, self.sol]
 class rotor:
-    def __init__(self,V_ifty = V_ift_DEF,omega = omega_DEF,rotflag = 0, alpha = 90,h = 0,D = R_DEF*2,ipt_geom = ipt_fld,D_hub = 0,teta0 = teta0_DEF,N = N_DEF):
-        self.V_ifty = V_ifty    # Free-stream velocity
-        self.teta0  = teta0     # root pitch angle [DEG]
-        self.omega  = omega     # Rotor angular speed [rad/s]
-        self.N      = N         # Number of Blades
+    def __init__(self,J_vec = J_DEF,omega = omega_DEF,h = 0,D = R_DEF*2,name_proj = name_def, ipt_geom = ipt_fld, ipt_drag = drag_def, dr = 0.1, interp_type = 'linear', D_hub = 0,teta0_vec = teta0_DEF,N = N_DEF, rotflag = 0, alpha = 90):
+        
+        self.name   = name_proj # Project Name
+        
+        #self.V_ifty = V_ifty    # Free-stream velocity
+        #self.teta0  = teta0     
+        
+        
         if rotflag == 0:
             # uses propeller convenction
             self.alpha  = 90 - alpha # transforms propeller angle of attack to rotor angle of attack
@@ -20,11 +26,32 @@ class rotor:
             self.alpha = alpha
         self.h = h
         # Geometry
-        self.D      = D
-        self.blades = blade(self.D*0.5,D_hub,ipt_geom)
+        self.N      = N         # Number of Blades
+        self.D      = D         # Disk Diameter [m]
+        self.blades = blade(self.D*0.5,D_hub,dr,ipt_geom,ipt_drag,interp_type)
+        #
+        self.omega = omega     # Rotor angular speed [rad/s]
+        teta0_vec  = self.range_inp(teta0_vec)  # root pitch angle [deg]
+        J_vec      = self.range_inp(J_vec)      # Advance Ratio
         # Performance Calculation
-        self.aero_calc()
-        
+        coeffs = [ [],[] ]
+        for iT in range( len(teta0_vec) ):
+            self.teta0 = teta0_vec[iT]
+            for iJ in range( len(J_vec) ):
+                self.V_ifty = J_vec[iJ]*(self.omega*0.5/pi)*2*self.D*0.5
+                CT_temp,CP_temp = self.aero_calc()
+                coeffs[0].append(CT_temp)
+                coeffs[1].append(CP_temp)
+        self.write_out(coeffs,teta0_vec,J_vec)
+        self.plot_res(teta0_vec,J_vec,coeffs)
+    def range_inp(self,vec):
+        #range_inp: function that builds the input vector of flight conditions from data contained in input file. If three numbers are specified, than the first two are
+        #   the extremes of the interval and the third is the number of samples in that intervals. Otherise it takes the input numbers as the vector
+            if len(vec) == 3:
+                return linspace( vec[0],vec[1],int(vec[2]) )
+            else:
+                return vec
+
     def atmosisa(self,h = 0):
         Lh = 0.0065
         R  = 287.05
@@ -39,30 +66,81 @@ class rotor:
             p  = pT*exp( -g*(h-11000)/(R*T) )
         else:
             print('WARNING: Out of range')
+            return
         # Speed of Sound
-        a_s = sqrt( 1.4*R*T )
+        a_s  = sqrt( 1.4*R*T )
         # Density
-        rho = p/(R*T)
+        rho  = p/(R*T)
         # Dynamic viscosity by Sutherland Law
         S,C1 = 110.4,1.458e-6
-        mu  = C1*T**(3/2)/(T+S)
+        mu   = C1*T**(3/2)/(T+S)
         return T,p,a_s,rho,mu
 
     def trapezoidal_int(self,x = 0, fx = 0 ):
         if len(x) != len(fx):
-            print('Inconsistent inpu sizes. x and f(x) sampled vectors have different number of elements')
+            print('Inconsistent input sizes. x and f(x) sampled vectors have different number of elements')
             return
         sum = 0
         for i in range( len(x)-1 ):
             sum += 0.5*( fx[i+1] + fx[i] )*( x[i+1] - x[i] )
         return sum
 
-    def write_out(self,out,CT,CP):
-        dt = str(datetime.now().strftime("%H_%M_%S"))
-        name_file = f"Test_"+ dt
-        optpth = os.path.join(os.path.dirname(os.path.realpath(__file__)), name_file)
+    def write_out(self,CTCP,teta,J):
+        dt        = str(datetime.now().strftime("%H_%M_%S"))
+        name_file = f"{self.name}_{dt}.prop"
+        optpth    = os.path.join(os.path.dirname(os.path.realpath(__file__)), f"Output\\{name_file}")
+
+        # Writes Table Header
+        head = ''
+        for h in head_sint:
+            head = f"{head}{h}\t"
+        
+        # Creates output file
+        with open(optpth,'w') as fl:
+            fl.write(f"Code Run at : {dt}\n")
+            fl.write(f"Project name:{self.name}\n")
+            fl.write(f"{head}\n")
+            for nT,iT in enumerate(teta):
+                fl.write(f"Ref. Pitch:{iT}°\n")
+                for iJ,Jval in enumerate(J):
+                    lin = f"{self.rnd(Jval)}\t"
+                    for out in CTCP:
+                        #ot  = self.rnd_out(out[iJ])
+                        lin = f"{lin}{self.rnd(out[iJ+len(J)*nT])}\t"
+                    lin = f"{lin}\n"
+                    fl.write(lin)
+
+    def rnd(self,val,sig = 3):
+        ndig = floor( log10( abs( val ) ) )
+        if abs(ndig) > 2:
+            val = round( val*10**(-ndig),sig )
+            return f"{val}E{ndig}"
+        else:
+            val = round(val,sig - ndig - 1)
+            if sig - ndig - 1 > 0:
+                return f"{val}"
+            else:
+                return f"{int(val)}"
+    
+    def plot_res(self,teta,J,CPCT):
+        fig, ax = mplot.subplots()             # Create a figure containing a single Axes.
+        #fig1 = mplot.figure.Figure() # Defining igure object
+        #ax1  = mplot.axes.Axes(fig1)
+
+        for iT,t in enumerate(teta):
+            for out in CPCT:
+                ax.plot(J,out[len(J)*iT:len(J)*(iT+1)],label=f"teta = {t}°")
+        ax.legend()
+        ax.set_xlabel('J')
+        mplot.show()
+
+    def write_outOLD(self,out,CT,CP):
+        dt        = str(datetime.now().strftime("%H_%M_%S"))
+        name_file = f"{self.name}{dt}.out"
+        optpth    = os.path.join(os.path.dirname(os.path.realpath(__file__)), f"Output\name_file")
         with open(optpth,'w') as fl:
             fl.write(f"Code Run at: {dt}\n")
+            fl.write(f"Project name:{self.name}")
             fl.write(f"CT: {CT}\n")
             fl.write(f"CP: {CP}\n")
             head = ''
@@ -73,7 +151,7 @@ class rotor:
                 linw = f"000{k}\t"
                 for rw in out:
                     ndig = ceil( log10( abs(rw[k]) ) )
-                    ot = round( rw[k],4-ndig )
+                    ot   = round( rw[k],4-ndig )
                     if abs ( floor(log10( abs(rw[k] )) ) ) > 1:
                         ot = f"{ round( rw[k]/( 10**( floor(log10( abs( rw[k] ) ) ) ) ),4-1 ) }E{ floor(log10( abs(rw[k] )) ) }"
                     linw = f"{linw}{ ot }\t"
@@ -91,29 +169,63 @@ class rotor:
                 res[id].append(el)
         CT = self.trapezoidal_int(res[0],res[1])
         CP = self.trapezoidal_int(res[0],res[2])
-        self.write_out(res,CT,CP)
+        return CT,CP
+        #self.write_out(res,CT,CP)
 
 class blade:
-    def __init__(self,R = R_DEF,Dhub = 0,ipt_geom = ipt_fld):
+    def __init__(self,R = R_DEF,Dhub = 0,dr = 0.1,ipt_geom = ipt_fld,ipt_drag = drag_def,inter_type = 'linear'):
         self.R        = R # blade radius TODO: CONTROLLA SE PER BLADE INTENDE 1 o MEZZA PALA
-        self.ipt_geom = ipt_geom 
+        self.ipt_geom = ipt_geom
+        self.ipt_drag = ipt_drag 
         self.bldel    = []
-        self.read_input_file()
+        self.assing_sect(dr,Dhub,inter_type)
 
-    def read_input_file(self):
-        inp = [[],[],[],[],[],[],[],[],[],[],[],[],[]]
+    def intep_sec(self,dr,Dhub = 0,inter_type = 'linear'):
+        #interp_sec: interpolates data from input sections
+        inp = [ [],[],[],[],[],[],[],[],[],[],[],[],[] ]
+        # Reads Sections File
         iptpth = os.path.join(os.path.dirname(os.path.realpath(__file__)), self.ipt_geom) # It makes sure that the file is taken from the absolute path since the working path can be different
         with open(iptpth) as ipt:
             # Skips File Header
             next(ipt)
             next(ipt)
             # Starts parsing file
-            k = 0
             for line in ipt:
                 for i, val in enumerate(line.split()):
                     inp[i].append(float(val))
-                self.bldel.append(blade_element(inp[1][k],inp[2][k],inp[3][k],inp[4][k],inp[5][k],inp[6][k],inp[7][k],inp[8][k],inp[9][k],inp[10][k],inp[11][k]))
-                k += 1
+            # Interpolation
+            npts  = round( 1/dr + 1 )
+            dr_n  = 1/(npts-1)
+            print( 'dr selected: '+str(dr) )
+            print( 'dr obtained: '+str(dr_n) )
+            print( 'Difference: '+str( abs(1-dr_n/dr)*100)+'%' ) 
+            rspan = linspace(Dhub*0.5/self.R,0.98,npts)
+            out   = [[],[],[],[],[],[],[],[],[],[],[],[],[]]
+            out[0] = [ n+1 for n in list( range(npts) ) ]
+            out[1] =  list( rspan ) 
+            if inter_type == 'linear':
+                #Piecewise linear interpolation
+                from numpy import interp
+                for iV in range( len(inp)-2 ):                                  # starts from 2 to skip clumn 0 (sections number) ad 1 that is rbar
+                    out[iV+2] =  list( interp(rspan,inp[1],inp[iV+2]) ) 
+            elif inter_type == 'akima':
+                from scipy.interpolate import Akima1DInterpolator
+                for iV in range( len(inp)-1 ):
+                    itpol = Akima1DInterpolator(inp[1],inp[iV+2])
+                    out[iV+2] = list( itpol(rspan) ) 
+            else:
+                from scipy.interpolate import CubicSpline
+                for iV in range( len(inp)-1 ):
+                    itpol = CubicSpline(inp[1],inp[iV+2])
+                    out[iV+2] =  list( itpol(rspan) ) 
+        return out
+
+    def assing_sect(self,dr_des,Dhub = 0, inter_type = 'linear'):
+        #inp = [[],[],[],[],[],[],[],[],[],[],[],[],[]]
+        #iptpth = os.path.join(os.path.dirname(os.path.realpath(__file__)), self.ipt_geom) # It makes sure that the file is taken from the absolute path since the working path can be different
+        inp = self.intep_sec(dr_des,Dhub,inter_type)
+        for k in range( len(inp[0]) ):
+            self.bldel.append(blade_element( inp[1][k],inp[2][k],inp[3][k],inp[4][k],inp[5][k],inp[6][k],inp[7][k],inp[8][k],inp[9][k],inp[10][k],inp[11][k],self.ipt_drag) )
 
 class blade_element:
     def __init__(self,c = 1,rbar = 0,teta_r = 0,swp_c4 = 0,Cla = 0.1,Cl0 = 0,Cls = 1,Clmax = 1.2,alp_mx = 10,Mcrt = 0.8,Kdrg = 200,airID = 1,ipt_geom = 'drag_data.txt' ):
@@ -177,7 +289,8 @@ class blade_element:
         if alpha < self.Cls/self.Cla:
             Cl_0 = self.Cla*alpha
         elif alpha < self.alp_mx:
-            Cl_0
+            # TEMP
+            Cl_0 = self.Cla*alpha #!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
         else:
             print('Warning: section is stalled, unreliable data')
             Cl_0 = self.Clmax
@@ -202,7 +315,7 @@ class blade_element:
             return 0
         return 2/pi * acos( exp( ( ( self.rbar-1 )*N )/( 2*sin(phiT) ) ) )
 
-    def BEMT_rot_ind( self,lam = V_ift_DEF/(omega_DEF*R_DEF),teta0 = teta0_DEF,N = N_DEF ):
+    def BEMT_rot_ind( self,lam = J_DEF/pi,teta0 = teta0_DEF,N = N_DEF ):
         # Function that returns the alpha_i using the BEMT theory for small angles. It returns the value of wt as given by equation C-13
         #phi   = V_ifty/(omega*self.rbar*R)
         F     = self.Prandtl_tiploss(lam,N)
@@ -210,7 +323,7 @@ class blade_element:
         rad1  = sqrt(par1**2 + self.sol*self.Cla/( 2*self.rbar*cos(self.phi)*F )*( self.teta_r + teta0 - self.phi ) ) # C coeff in 4-37
         return 0.5*( -par1 + rad1 )
 
-    def vort_ind(self,teta0 = teta0_DEF,R = R_DEF, V_ifty = V_ift_DEF,omega = omega_DEF,N = N_DEF,solFLG = 0):
+    def vort_ind(self,teta0 = teta0_DEF,R = R_DEF, V_ifty = J_DEF*omega_DEF/pi*R_DEF,omega = omega_DEF,N = N_DEF,solFLG = 0):
         # wt: rotational 
         lam   = V_ifty/(omega*R)
         #phi   = V_ifty/(omega*self.rbar*R)
@@ -254,11 +367,11 @@ class blade_element:
             alp_i += self.solidity_corr(V_ifty,wt,wa)
         return wa, wt, alp_i
 
-    def solidity_corr(self,V_ifty = V_ift_DEF,wt = wt_DEF,wa = wa_DEF,R = R_DEF,omega = omega_DEF):
+    def solidity_corr(self,V_ifty = J_DEF*omega_DEF/pi*R_DEF,wt = wt_DEF,wa = wa_DEF,R = R_DEF,omega = omega_DEF):
         return 2*wa*(V_ift*wt)/( (V_ifty+wt)**2 + ( omega*self.rbar*R*(omega*self.rbar*R-2*wa) ) )
 
 
-    def sect_th_pow(self,V_ifty = V_ift_DEF,teta0 = teta0_DEF,R = R_DEF,omega = omega_DEF,N = N_DEF,nu = 1.4008e-5,a_s = 344):
+    def sect_th_pow(self,V_ifty = J_DEF*omega_DEF/pi*R_DEF,teta0 = teta0_DEF,R = R_DEF,omega = omega_DEF,N = N_DEF,nu = 1.4008e-5,a_s = 344):
         # FINIREEEE VEDERE MCCOrmick
         J        = V_ifty / ( omega/(2*pi)*2*R )
         VRel     = sqrt(V_ifty**2 + ( omega*self.rbar*R*cos(self.swp_c4) )**2)
